@@ -1,0 +1,207 @@
+name: CI/CD Pipeline - Build, Test, Scan, Push & Deploy
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: devops-cicd-demo
+  APP_VERSION: 1.0.${{ github.run_number }}
+
+jobs:
+  build:
+    name: 1. Build & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build production bundle
+        env:
+          VITE_APP_VERSION: ${{ env.APP_VERSION }}
+          VITE_GIT_SHA: ${{ github.sha }}
+          VITE_ENVIRONMENT: production
+        run: |
+          export VITE_BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/
+          retention-days: 1
+
+  test:
+    name: 2. Unit Test
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest unit tests
+        run: npm test
+
+  scan:
+    name: 3. Security Scan (Trivy)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Generate build timestamp
+        id: meta
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:scan-${{ github.sha }}
+          build-args: |
+            VITE_APP_VERSION=${{ env.APP_VERSION }}
+            VITE_GIT_SHA=${{ github.sha }}
+            VITE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            VITE_ENVIRONMENT=production
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan source repository with Trivy (FS)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+      - name: Scan Docker image with Trivy (Image)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: '${{ env.IMAGE_NAME }}:scan-${{ github.sha }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+  push-image:
+    name: 4. Push Image to Docker Hub
+    needs: scan
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: sha-${{ github.sha }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-,format=long
+
+      - name: Generate build timestamp
+        id: meta
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          build-args: |
+            VITE_APP_VERSION=${{ env.APP_VERSION }}
+            VITE_GIT_SHA=${{ github.sha }}
+            VITE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            VITE_ENVIRONMENT=production
+          cache-from: type=gha
+
+  deploy:
+    name: 5. Deploy to VM (Docker Compose)
+    needs: push-image
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Encode docker-compose.yml
+        id: compose
+        run: echo "b64=$(base64 -w 0 docker-compose.yml)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy container to VM via SSH
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          IMAGE_TAG: ${{ needs.push-image.outputs.image_tag }}
+          COMPOSE_B64: ${{ steps.compose.outputs.b64 }}
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_PORT || 22 }}
+          envs: DOCKERHUB_USERNAME,IMAGE_TAG,COMPOSE_B64
+          script: |
+            set -e
+            mkdir -p ~/devops-cicd-demo
+            cd ~/devops-cicd-demo
+            echo "$COMPOSE_B64" | base64 -d > docker-compose.yml
+            cat <<EOF > .env
+            DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME
+            IMAGE_TAG=$IMAGE_TAG
+            EOF
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker image prune -f
+            sleep 3
+            curl -fsS http://127.0.0.1/healthz
+            echo ""
+            echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG successfully!"
