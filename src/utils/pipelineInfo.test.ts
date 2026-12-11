@@ -20,6 +20,7 @@ describe('pipelineInfo utilities', () => {
       gitSha: 'local-dev',
       buildTime: 'Local Development',
       environment: 'development',
+      githubRepo: '',
     })
 
     const custom = getBuildMetadata({
@@ -27,12 +28,14 @@ describe('pipelineInfo utilities', () => {
       VITE_GIT_SHA: '9f8e7d6c5b4a',
       VITE_BUILD_TIME: '2026-12-01T10:00:00Z',
       VITE_ENVIRONMENT: 'production',
+      VITE_GITHUB_REPO: 'demo-user/devops-cicd-demo',
     })
     expect(custom).toEqual({
       version: '2.1.0',
       gitSha: '9f8e7d6',
       buildTime: '2026-12-01T10:00:00Z',
       environment: 'production',
+      githubRepo: 'demo-user/devops-cicd-demo',
     })
   })
 

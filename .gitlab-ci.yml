@@ -1,0 +1,152 @@
+# GitLab CI/CD Pipeline - Minh họa tương đương 5 stage trên GitHub Actions:
+# build -> test -> scan -> push -> deploy (VM & K8S)
+
+stages:
+  - build
+  - test
+  - scan
+  - push
+  - deploy
+
+variables:
+  IMAGE_NAME: devops-cicd-demo
+  APP_VERSION: "1.0.${CI_PIPELINE_IID}"
+  IMAGE_TAG: "sha-${CI_COMMIT_SHA}"
+  DOCKER_TLS_CERTDIR: "/certs"
+
+# ---------------------------------------------------------
+# Stage 1: Build & Lint
+# ---------------------------------------------------------
+build_app:
+  stage: build
+  image: node:22-alpine
+  cache:
+    key: ${CI_COMMIT_REF_SLUG}
+    paths:
+      - node_modules/
+  script:
+    - npm ci
+    - npm run lint
+    - export VITE_APP_VERSION="$APP_VERSION"
+    - export VITE_GIT_SHA="$CI_COMMIT_SHA"
+    - export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    - export VITE_ENVIRONMENT="production"
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 day
+
+# ---------------------------------------------------------
+# Stage 2: Unit Test
+# ---------------------------------------------------------
+unit_test:
+  stage: test
+  image: node:22-alpine
+  needs: ["build_app"]
+  cache:
+    key: ${CI_COMMIT_REF_SLUG}
+    paths:
+      - node_modules/
+    policy: pull
+  script:
+    - npm ci
+    - npm test
+
+# ---------------------------------------------------------
+# Stage 3: Security Scan (Trivy FS + Docker Image)
+# ---------------------------------------------------------
+security_scan:
+  stage: scan
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: ["unit_test"]
+  before_script:
+    - apk add --no-cache curl
+    - curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+  script:
+    - BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    - >
+      docker build
+      --build-arg VITE_APP_VERSION="$APP_VERSION"
+      --build-arg VITE_GIT_SHA="$CI_COMMIT_SHA"
+      --build-arg VITE_BUILD_TIME="$BUILD_TIME"
+      --build-arg VITE_ENVIRONMENT="production"
+      -t "${IMAGE_NAME}:scan-${CI_COMMIT_SHORT_SHA}" .
+    - trivy fs --exit-code 1 --ignore-unfixed --severity CRITICAL .
+    - trivy image --exit-code 1 --ignore-unfixed --severity CRITICAL "${IMAGE_NAME}:scan-${CI_COMMIT_SHORT_SHA}"
+
+# ---------------------------------------------------------
+# Stage 4: Push Image to Docker Hub
+# ---------------------------------------------------------
+push_image:
+  stage: push
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: ["security_scan"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  before_script:
+    - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+  script:
+    - BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    - >
+      docker build
+      --build-arg VITE_APP_VERSION="$APP_VERSION"
+      --build-arg VITE_GIT_SHA="$CI_COMMIT_SHA"
+      --build-arg VITE_BUILD_TIME="$BUILD_TIME"
+      --build-arg VITE_ENVIRONMENT="production"
+      -t "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest"
+      -t "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}" .
+    - docker push "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest"
+    - docker push "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}"
+
+# ---------------------------------------------------------
+# Stage 5a: Deploy to VM (SSH + Docker Compose)
+# ---------------------------------------------------------
+deploy_vm:
+  stage: deploy
+  image: alpine:3.20
+  needs: ["push_image"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $DEPLOY_TARGET != "k8s"
+  before_script:
+    - apk add --no-cache openssh-client
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
+    - ssh-keyscan -p "${VM_PORT:-22}" -H "$VM_HOST" >> ~/.ssh/known_hosts
+  script:
+    - scp -P "${VM_PORT:-22}" docker-compose.yml "${VM_USER}@${VM_HOST}:~/devops-cicd-demo/docker-compose.yml"
+    - |
+      ssh -p "${VM_PORT:-22}" "${VM_USER}@${VM_HOST}" "
+        set -e
+        cd ~/devops-cicd-demo
+        printf 'DOCKERHUB_USERNAME=%s\nIMAGE_TAG=%s\n' '$DOCKERHUB_USERNAME' '$IMAGE_TAG' > .env
+        docker compose pull
+        docker compose up -d --remove-orphans
+        docker image prune -f
+        sleep 3
+        curl -fsS http://127.0.0.1/healthz
+      "
+
+# ---------------------------------------------------------
+# Stage 5b: Deploy to Kubernetes (kubectl)
+# ---------------------------------------------------------
+deploy_k8s:
+  stage: deploy
+  image: bitnami/kubectl:latest
+  needs: ["push_image"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && ($DEPLOY_TARGET == "k8s" || $DEPLOY_TARGET == "both")
+  before_script:
+    - mkdir -p ~/.kube
+    - printf '%s\n' "$KUBECONFIG_CONTENT" > ~/.kube/config && chmod 600 ~/.kube/config
+  script:
+    - kubectl apply -f k8s/00-namespace.yaml
+    - sed -e "s|\${DOCKERHUB_USERNAME}|${DOCKERHUB_USERNAME}|g" -e "s|\${IMAGE_TAG}|${IMAGE_TAG}|g" k8s/01-deployment.yaml | kubectl apply -f -
+    - kubectl apply -f k8s/02-service.yaml
+    - kubectl apply -f k8s/03-ingress.yaml
+    - kubectl rollout status deployment/devops-cicd-demo -n devops-demo --timeout=120s
+    - kubectl get pods,svc -n devops-demo

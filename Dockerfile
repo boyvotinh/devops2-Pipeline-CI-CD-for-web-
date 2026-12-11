@@ -12,17 +12,19 @@ ARG VITE_APP_VERSION=1.0.0
 ARG VITE_GIT_SHA=local-dev
 ARG VITE_BUILD_TIME=local
 ARG VITE_ENVIRONMENT=production
+ARG VITE_GITHUB_REPO=""
 
 ENV VITE_APP_VERSION=$VITE_APP_VERSION
 ENV VITE_GIT_SHA=$VITE_GIT_SHA
 ENV VITE_BUILD_TIME=$VITE_BUILD_TIME
 ENV VITE_ENVIRONMENT=$VITE_ENVIRONMENT
+ENV VITE_GITHUB_REPO=$VITE_GITHUB_REPO
 
 RUN npm run build
 
 # Stage 2: Serve production assets with Nginx
 FROM nginx:1.27-alpine AS runner
-
+RUN apk update && apk upgrade --no-cache
 RUN rm -f /etc/nginx/conf.d/default.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html

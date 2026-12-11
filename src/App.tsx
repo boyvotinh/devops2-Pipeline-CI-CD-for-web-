@@ -1,7 +1,13 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {
+  fetchPipelineSnapshot,
+  getStatusBadge,
+  type PipelineSnapshot,
+} from './utils/githubActions'
 import {
   PIPELINE_STAGES,
   TOOL_COMPARISONS,
+  formatShortSha,
   getBuildMetadata,
   type PipelineStage,
 } from './utils/pipelineInfo'
@@ -13,6 +19,77 @@ function App() {
   const buildInfo = getBuildMetadata()
   const [selectedStageId, setSelectedStageId] = useState<PipelineStage['id']>('build')
   const [cdMode, setCdMode] = useState<CdMode>('deployment')
+
+  const [repoInput, setRepoInput] = useState(buildInfo.githubRepo)
+  const [activeRepo, setActiveRepo] = useState(buildInfo.githubRepo)
+  const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
+  const [loadingRuns, setLoadingRuns] = useState(Boolean(buildInfo.githubRepo))
+  const [runsError, setRunsError] = useState<string | null>(null)
+  const [autoRefresh, setAutoRefresh] = useState(false)
+
+  const loadPipeline = useCallback(async (repoToFetch: string) => {
+    if (!repoToFetch.trim()) {
+      return
+    }
+    setLoadingRuns(true)
+    setRunsError(null)
+    try {
+      const data = await fetchPipelineSnapshot(repoToFetch)
+      setSnapshot(data)
+      setActiveRepo(data.repo)
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Không thể tải dữ liệu GitHub Actions.'
+      setRunsError(message)
+    } finally {
+      setLoadingRuns(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!buildInfo.githubRepo) {
+      return
+    }
+    let cancelled = false
+    fetchPipelineSnapshot(buildInfo.githubRepo)
+      .then((data) => {
+        if (!cancelled) {
+          setSnapshot(data)
+          setActiveRepo(data.repo)
+          setRunsError(null)
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          const message =
+            error instanceof Error ? error.message : 'Không thể tải dữ liệu GitHub Actions.'
+          setRunsError(message)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingRuns(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [buildInfo.githubRepo])
+
+  useEffect(() => {
+    if (!autoRefresh || !activeRepo) {
+      return
+    }
+    const timer = window.setInterval(() => {
+      void loadPipeline(activeRepo)
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [autoRefresh, activeRepo, loadPipeline])
+
+  const handleFetchSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void loadPipeline(repoInput)
+  }
 
   const activeStage =
     PIPELINE_STAGES.find((stage) => stage.id === selectedStageId) ?? PIPELINE_STAGES[0]
@@ -57,6 +134,147 @@ function App() {
       </header>
 
       <main className="main-content">
+        <section className="panel" aria-labelledby="live-pipeline-heading">
+          <div className="panel-header cd-header">
+            <div>
+              <h2 id="live-pipeline-heading">Trạng thái Pipeline Trực tiếp (GitHub Actions)</h2>
+              <p className="panel-desc">
+                Gọi trực tiếp GitHub REST API (áp dụng cho repo Public) để hiển thị các lần
+                chạy và từng stage thực tế.
+              </p>
+            </div>
+            {snapshot && (
+              <span className="live-updated">Cập nhật lúc {snapshot.fetchedAt}</span>
+            )}
+          </div>
+
+          <form className="live-form" onSubmit={handleFetchSubmit}>
+            <input
+              type="text"
+              className="live-input"
+              aria-label="GitHub repository"
+              placeholder="Nhập owner/repo (vd: octocat/devops-cicd-demo)"
+              value={repoInput}
+              onChange={(event) => setRepoInput(event.target.value)}
+            />
+            <button type="submit" className="btn-primary" disabled={loadingRuns}>
+              {loadingRuns ? 'Đang tải...' : 'Tải trạng thái'}
+            </button>
+            <label className="auto-refresh-toggle">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(event) => setAutoRefresh(event.target.checked)}
+              />
+              Tự động làm mới (15s)
+            </label>
+          </form>
+
+          {runsError && (
+            <div className="live-alert is-error" role="alert">
+              {runsError}
+            </div>
+          )}
+
+          {!runsError && !snapshot && !loadingRuns && (
+            <p className="live-empty">
+              Nhập tên GitHub repository (chế độ Public) và bấm <strong>Tải trạng thái</strong>{' '}
+              để xem pipeline chạy thật.
+            </p>
+          )}
+
+          {snapshot && snapshot.runs.length === 0 && (
+            <p className="live-empty">
+              Repo <code>{snapshot.repo}</code> chưa có lần chạy GitHub Actions nào.
+            </p>
+          )}
+
+          {snapshot && snapshot.runs.length > 0 && (
+            <div className="live-results">
+              <div className="live-jobs-header">
+                <div>
+                  <strong>Lần chạy mới nhất:</strong> #{snapshot.runs[0].run_number} ·{' '}
+                  <code>{formatShortSha(snapshot.runs[0].head_sha)}</code> (
+                  {snapshot.runs[0].head_branch || 'main'})
+                </div>
+                <a
+                  href={snapshot.runs[0].html_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="live-link"
+                >
+                  Mở trên GitHub ↗
+                </a>
+              </div>
+
+              {snapshot.latestJobs.length > 0 && (
+                <div className="jobs-grid" aria-label="Chi tiết các stage của lần chạy mới nhất">
+                  {snapshot.latestJobs.map((job) => {
+                    const badge = getStatusBadge(job.status, job.conclusion)
+                    return (
+                      <a
+                        key={job.id}
+                        href={job.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`job-card tone-${badge.tone}`}
+                      >
+                        <span className="job-name">{job.name}</span>
+                        <span className={`status-pill tone-${badge.tone}`}>{badge.label}</span>
+                      </a>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="table-wrap">
+                <table className="compare-table">
+                  <thead>
+                    <tr>
+                      <th>Run</th>
+                      <th>Tiêu đề / Commit</th>
+                      <th>Nhánh</th>
+                      <th>Trạng thái</th>
+                      <th>Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshot.runs.map((run) => {
+                      const badge = getStatusBadge(run.status, run.conclusion)
+                      return (
+                        <tr key={run.id}>
+                          <td>
+                            <strong>#{run.run_number}</strong>
+                          </td>
+                          <td>{run.display_title || run.name || 'CI/CD Pipeline'}</td>
+                          <td>
+                            <code>{run.head_branch || '-'}</code>
+                          </td>
+                          <td>
+                            <span className={`status-pill tone-${badge.tone}`}>
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td>
+                            <a
+                              href={run.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="live-link"
+                            >
+                              Xem log ↗
+                            </a>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+
         <section className="panel" aria-labelledby="pipeline-heading">
           <div className="panel-header">
             <div>

@@ -331,3 +331,159 @@
   font-size: 13px;
   color: var(--text);
 }
+
+.live-updated {
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.live-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.live-input {
+  flex: 1 1 260px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-h);
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+.btn-primary {
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.auto-refresh-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.live-alert.is-error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.live-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.live-results {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.live-jobs-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-h);
+}
+
+.live-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.live-link:hover {
+  text-decoration: underline;
+}
+
+.jobs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--text-h);
+}
+
+.job-card:hover {
+  border-color: var(--accent-border);
+}
+
+.job-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.status-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-pill.tone-success {
+  background: rgba(16, 185, 129, 0.15);
+  color: #059669;
+}
+
+.status-pill.tone-failure {
+  background: rgba(239, 68, 68, 0.15);
+  color: #dc2626;
+}
+
+.status-pill.tone-running {
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+}
+
+.status-pill.tone-pending {
+  background: rgba(99, 102, 241, 0.15);
+  color: var(--accent);
+}
+
+.status-pill.tone-neutral {
+  background: var(--code-bg);
+  color: var(--text);
+}

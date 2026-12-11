@@ -3,6 +3,7 @@ export interface BuildMetadata {
   gitSha: string
   buildTime: string
   environment: string
+  githubRepo: string
 }
 
 export interface PipelineStage {
@@ -40,6 +41,7 @@ export function getBuildMetadata(
     gitSha: formatShortSha(env.VITE_GIT_SHA || 'local-dev'),
     buildTime: env.VITE_BUILD_TIME?.trim() || 'Local Development',
     environment: env.VITE_ENVIRONMENT?.trim() || 'development',
+    githubRepo: env.VITE_GITHUB_REPO?.trim() || '',
   }
 }
 

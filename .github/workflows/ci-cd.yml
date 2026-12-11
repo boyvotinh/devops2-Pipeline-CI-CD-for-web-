@@ -8,6 +8,16 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: 'Môi trường triển khai (vm, k8s, hoặc both)'
+        required: true
+        default: 'vm'
+        type: choice
+        options:
+          - vm
+          - k8s
+          - both
 
 env:
   IMAGE_NAME: devops-cicd-demo
@@ -38,6 +48,7 @@ jobs:
           VITE_APP_VERSION: ${{ env.APP_VERSION }}
           VITE_GIT_SHA: ${{ github.sha }}
           VITE_ENVIRONMENT: production
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           export VITE_BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           npm run build
@@ -95,6 +106,7 @@ jobs:
             VITE_GIT_SHA=${{ github.sha }}
             VITE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
             VITE_ENVIRONMENT=production
+            VITE_GITHUB_REPO=${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -162,12 +174,16 @@ jobs:
             VITE_GIT_SHA=${{ github.sha }}
             VITE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
             VITE_ENVIRONMENT=production
+            VITE_GITHUB_REPO=${{ github.repository }}
           cache-from: type=gha
 
   deploy:
-    name: 5. Deploy to VM (Docker Compose)
+    name: 5a. Deploy to VM (Docker Compose)
     needs: push-image
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: >-
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.deploy_target == 'vm' || inputs.deploy_target == 'both')) ||
+       (github.event_name != 'workflow_dispatch' && vars.DEPLOY_TARGET != 'k8s'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
@@ -205,3 +221,35 @@ jobs:
             curl -fsS http://127.0.0.1/healthz
             echo ""
             echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG successfully!"
+
+  deploy-k8s:
+    name: 5b. Deploy to K8S (kubectl)
+    needs: push-image
+    if: >-
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.deploy_target == 'k8s' || inputs.deploy_target == 'both')) ||
+       (github.event_name != 'workflow_dispatch' && (vars.DEPLOY_TARGET == 'k8s' || vars.DEPLOY_TARGET == 'both')))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Deploy manifests to Kubernetes cluster
+        env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          IMAGE_TAG: ${{ needs.push-image.outputs.image_tag }}
+        run: |
+          set -e
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBECONFIG_DATA" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl apply -f k8s/00-namespace.yaml
+          envsubst < k8s/01-deployment.yaml | kubectl apply -f -
+          kubectl apply -f k8s/02-service.yaml
+          kubectl apply -f k8s/03-ingress.yaml
+          kubectl rollout status deployment/devops-cicd-demo -n devops-demo --timeout=120s
+          kubectl get pods,svc -n devops-demo
