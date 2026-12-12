@@ -19,6 +19,9 @@ on:
           - k8s
           - both
 
+permissions:
+  contents: read
+
 env:
   IMAGE_NAME: devops-cicd-demo
   APP_VERSION: 1.0.${{ github.run_number }}
@@ -81,7 +84,7 @@ jobs:
         run: npm test
 
   scan:
-    name: 3. Security Scan (Trivy)
+    name: 3. Smoke Test & Security Scan (Trivy)
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -95,7 +98,7 @@ jobs:
         id: meta
         run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      - name: Build Docker image for scanning
+      - name: Build Docker image for smoke test and scanning
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -110,6 +113,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Smoke test container (/, /health, /api/info)
+        run: |
+          set -e
+          docker run -d --name smoke-test -p 18080:80 "${{ env.IMAGE_NAME }}:scan-${{ github.sha }}"
+          trap 'docker rm -f smoke-test || true' EXIT
+          sleep 2
+          curl -fsS http://127.0.0.1:18080/ | grep -qi "DevOps CI/CD"
+          curl -fsS http://127.0.0.1:18080/health
+          echo ""
+          curl -fsS http://127.0.0.1:18080/api/info
+          echo ""
+
       - name: Scan source repository with Trivy (FS)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -118,16 +133,28 @@ jobs:
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true
-          severity: 'CRITICAL'
+          severity: 'CRITICAL,HIGH'
 
       - name: Scan Docker image with Trivy (Image)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: '${{ env.IMAGE_NAME }}:scan-${{ github.sha }}'
           format: 'table'
-          exit-code: '0'
+          exit-code: '1'
           ignore-unfixed: true
-          severity: 'CRITICAL'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Export verified Docker image artifact
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        run: docker save "${{ env.IMAGE_NAME }}:scan-${{ github.sha }}" -o /tmp/scanned-image.tar
+
+      - name: Upload verified Docker image artifact
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanned-image
+          path: /tmp/scanned-image.tar
+          retention-days: 1
 
   push-image:
     name: 4. Push Image to Docker Hub
@@ -136,12 +163,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image_tag: sha-${{ github.sha }}
+      image_digest: ${{ steps.push_step.outputs.digest }}
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@v4
+      - name: Download verified Docker image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: scanned-image
+          path: /tmp
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Load verified Docker image
+        run: docker load -i /tmp/scanned-image.tar
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -149,33 +180,22 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract Docker metadata
-        id: docker_meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=latest
-            type=sha,prefix=sha-,format=long
-
-      - name: Generate build timestamp
-        id: meta
-        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.docker_meta.outputs.tags }}
-          labels: ${{ steps.docker_meta.outputs.labels }}
-          build-args: |
-            VITE_APP_VERSION=${{ env.APP_VERSION }}
-            VITE_GIT_SHA=${{ github.sha }}
-            VITE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
-            VITE_ENVIRONMENT=production
-            VITE_GITHUB_REPO=${{ github.repository }}
-          cache-from: type=gha
+      - name: Tag and push exact scanned image to Docker Hub
+        id: push_step
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -e
+          SRC_IMG="${{ env.IMAGE_NAME }}:scan-${{ github.sha }}"
+          REPO="${DOCKERHUB_USER}/${{ env.IMAGE_NAME }}"
+          TAG_SHA="sha-${{ github.sha }}"
+          docker tag "$SRC_IMG" "${REPO}:latest"
+          docker tag "$SRC_IMG" "${REPO}:${TAG_SHA}"
+          docker push "${REPO}:latest"
+          docker push "${REPO}:${TAG_SHA}"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REPO}:${TAG_SHA}")
+          echo "Published image digest: $DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
   deploy:
     name: 5a. Deploy to VM (Docker Compose)
@@ -184,6 +204,10 @@ jobs:
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') &&
       ((github.event_name == 'workflow_dispatch' && (inputs.deploy_target == 'vm' || inputs.deploy_target == 'both')) ||
        (github.event_name != 'workflow_dispatch' && vars.DEPLOY_TARGET != 'k8s'))
+    environment: production
+    concurrency:
+      group: deploy-vm-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
@@ -198,13 +222,14 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           IMAGE_TAG: ${{ needs.push-image.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.push-image.outputs.image_digest }}
           COMPOSE_B64: ${{ steps.compose.outputs.b64 }}
         with:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_KEY }}
           port: ${{ secrets.VM_PORT || 22 }}
-          envs: DOCKERHUB_USERNAME,IMAGE_TAG,COMPOSE_B64
+          envs: DOCKERHUB_USERNAME,IMAGE_TAG,IMAGE_DIGEST,COMPOSE_B64
           script: |
             set -e
             mkdir -p ~/devops-cicd-demo
@@ -218,9 +243,11 @@ jobs:
             docker compose up -d --remove-orphans
             docker image prune -f
             sleep 3
-            curl -f http://localhost/
+            curl -fsS http://127.0.0.1/health
             echo ""
-            echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG successfully!"
+            curl -fsS http://127.0.0.1/api/info
+            echo ""
+            echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG ($IMAGE_DIGEST) successfully!"
 
   deploy-k8s:
     name: 5b. Deploy to K8S (kubectl)
@@ -229,6 +256,10 @@ jobs:
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') &&
       ((github.event_name == 'workflow_dispatch' && (inputs.deploy_target == 'k8s' || inputs.deploy_target == 'both')) ||
        (github.event_name != 'workflow_dispatch' && (vars.DEPLOY_TARGET == 'k8s' || vars.DEPLOY_TARGET == 'both')))
+    environment: production-k8s
+    concurrency:
+      group: deploy-k8s-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code

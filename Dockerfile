@@ -20,7 +20,9 @@ ENV VITE_BUILD_TIME=$VITE_BUILD_TIME
 ENV VITE_ENVIRONMENT=$VITE_ENVIRONMENT
 ENV VITE_GITHUB_REPO=$VITE_GITHUB_REPO
 
-RUN npm run build
+RUN npm run build && \
+  printf '{"version":"%s","gitSha":"%s","buildTime":"%s","environment":"%s","githubRepo":"%s"}\n' \
+    "$VITE_APP_VERSION" "$VITE_GIT_SHA" "$VITE_BUILD_TIME" "$VITE_ENVIRONMENT" "$VITE_GITHUB_REPO" > /app/dist/api-info.json
 
 # Stage 2: Serve production assets with Nginx
 FROM nginx:1.27-alpine AS runner
