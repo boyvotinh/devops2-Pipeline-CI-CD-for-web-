@@ -243,9 +243,9 @@ jobs:
             docker compose up -d --remove-orphans
             docker image prune -f
             sleep 3
-            curl -fsS http://127.0.0.1/health
+            docker exec devops-cicd-demo wget -qO- http://127.0.0.1/health
             echo ""
-            curl -fsS http://127.0.0.1/api/info
+            docker exec devops-cicd-demo wget -qO- http://127.0.0.1/api/info
             echo ""
             echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG ($IMAGE_DIGEST) successfully!"
 
