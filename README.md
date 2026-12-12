@@ -95,26 +95,3 @@ Vào repo trên GitHub → **Settings** → **Secrets and variables** → **Acti
 | Variable *(tuỳ chọn)* | `DEPLOY_TARGET` | `vm` (mặc định nếu bỏ trống), `k8s`, hoặc `both` |
 
 > Bạn cũng có thể chọn trực tiếp `vm`, `k8s`, hoặc `both` khi bấm **Run workflow** (`workflow_dispatch`) trong tab **Actions**.
-
----
-
-## 4. Kịch bản Demo khi bảo vệ bài tập lớn
-
-1. Đẩy code lên nhánh `main`:
-   ```bash
-   git add .
-   git commit -m "feat: add k8s manifests, gitlab ci, and jenkinsfile"
-   git push -u origin main
-   ```
-2. Mở tab **Actions** trên GitHub để quan sát sơ đồ 5 stage chạy tuần tự:
-   - **1. Build & Lint**: `npm ci`, `npm run lint`, `npm run build`
-   - **2. Unit Test**: `npm test` (7 test cases)
-   - **3. Security Scan (Trivy)**: Build Docker image và quét lỗ hổng CVE (`CRITICAL`)
-   - **4. Push Image to Docker Hub**: Đẩy image lên Docker Hub với tag `:latest` và `:sha-<commit>`
-   - **5a. Deploy to VM** và/hoặc **5b. Deploy to K8S**: Cập nhật container/pod và kiểm tra `/healthz`.
-3. Truy cập `http://<VM_HOST>` (VM Docker Compose) hoặc `http://<NODE_IP>:30080` (Kubernetes NodePort) để xem **Phiên bản** (`v1.0.<run_number>`) và **Commit SHA** mới nhất.
-4. Sửa một dòng chữ trên giao diện (ví dụ trong `src/App.tsx`), `git commit` và `git push` lại → F5 trình duyệt sau khi pipeline xong để chứng minh **Continuous Deployment**.
-5. Khi thuyết trình phần **So sánh GitHub Actions, GitLab CI và Jenkins**, có thể mở trực tiếp 3 file cấu hình trong repo để đối chiếu cú pháp:
-   - [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml)
-   - [.gitlab-ci.yml](.gitlab-ci.yml)
-   - [Jenkinsfile](Jenkinsfile)
