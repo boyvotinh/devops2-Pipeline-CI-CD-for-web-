@@ -218,7 +218,7 @@ jobs:
             docker compose up -d --remove-orphans
             docker image prune -f
             sleep 3
-            curl -fsS http://127.0.0.1/healthz
+            curl -f http://localhost/
             echo ""
             echo "Deployed $DOCKERHUB_USERNAME/devops-cicd-demo:$IMAGE_TAG successfully!"
 
