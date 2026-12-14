@@ -101,7 +101,7 @@ function App() {
           <span className="pill pill-accent">DevOps CI/CD Demo</span>
           <span className="pill pill-env">Env: {buildInfo.environment}</span>
         </div>
-        <h1>Pipeline CI/CD Hoàn Chỉnh cho Ứng Dụng Web(off)</h1>
+        <h1>testting</h1>
         <p className="subtitle">
           Tự động hóa từ lúc <code>git push</code> lên GitHub qua 5 giai đoạn{' '}
           <strong>Build → Test → Scan → Push Image → Deploy VM</strong>.
